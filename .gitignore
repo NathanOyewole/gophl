@@ -1,0 +1,14 @@
+# Build artifacts
+/gophl
+/gophl.exe
+*.test
+*.out
+
+# Local progress files
+progress.json
+*.bak
+
+# OS and editor files
+.DS_Store
+.idea/
+.vscode/

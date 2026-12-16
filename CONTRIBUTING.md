@@ -1,0 +1,149 @@
+# Contributing to gophl
+
+Thanks for helping improve gophl. This guide covers the project layout,
+content rules, and checks to run before sending a change.
+
+## Getting started
+
+```sh
+go build -o ~/.local/bin/gophl ./cmd/gophl
+go test ./cmd/gophl
+```
+
+Useful development checks:
+
+```sh
+gofmt -l cmd/gophl
+go vet ./cmd/gophl
+go test ./...
+GOPHL_INTEGRATION=1 go test ./cmd/gophl -run TestRunAllExamples -v -timeout 5m
+```
+
+The integration test is opt-in because it executes all automatically runnable
+examples with the local Go toolchain and takes roughly 90 seconds.
+
+## Architecture
+
+gophl is a single package (`cmd/gophl`) split by responsibility:
+
+- **`main.go` / `app.go`** — load lessons and progress, run the Bubble Tea app,
+  own the active screen, and forward `WindowSizeMsg` and run results.
+- **`menu.go`** — paginated lesson catalogue. `menuLayout` is the single source
+  of truth for how many lessons fit so pagination matches rendering.
+- **`lesson.go`** — reader state, layout computation, source/output/notes/
+  practice/run panes, scrolling, completion keys, and async execution command.
+- **`lessons.go` / `curriculum.go`** — load the embedded catalogue in order and
+  attach stages, curated teaching metadata, run specs, and output caveats.
+- **`content_parse.go`** — parse expected output from lesson `.sh` files as
+  plain text. Never execute anything from these scripts.
+- **`runner.go`** — copy a lesson into a fresh temp directory, write a minimal
+  `go.mod`, isolate temp/env settings, run only Go source (or `go test -v`),
+  capture stdout/stderr/exit status/duration, and clean up.
+- **`progress.go`** — atomic JSON progress storage with a safe fallback for
+  corrupt files.
+- **`styles.go` / `renderer.go`** — restrained palette, Chroma token styles,
+  ANSI-aware width/truncation/wrapping, bordered boxes, and an explicit
+  background canvas.
+
+Keep UI code free of hardcoded terminal dimensions and platform-specific
+commands such as `stty`. Bubble Tea's `WindowSizeMsg` and the alternate screen
+handle resizing and terminal setup.
+
+## Content rules
+
+The files under `cmd/gophl/content` are embedded verbatim from Go by Example.
+Treat them as read-only source material:
+
+- Do not rewrite lesson source or shell scripts to make an example easier to
+  run. Preserve original files and attribution.
+- Never execute shell commands parsed from `.sh` files. The app runs only Go
+  source via the Go toolchain.
+- Do not invent expected output. If a lesson needs custom arguments, stdin,
+  fixtures, or cannot be run automatically, express that in `runSpecOverrides`
+  in `curriculum.go` and add an honest `Note` or `ManualReason`.
+- If output is dynamic (random values, timestamps, addresses, scheduling, OS
+  paths), add or update the caveat in `outputNotes`. Abbreviated `...` output
+  is detected automatically.
+- Keep the published lesson order from `content/examples.txt`. Stages in
+  `stagePlan` group lessons without reordering them.
+
+### Adding or updating teaching material
+
+Each lesson needs an entry in `metadataByDir`: a short introduction, concepts,
+an explanation of how the example works, a common mistake, and an exercise with
+a prompt, requirements, and a hint. Base this on the actual source so it stays
+accurate. `TestLoadLessons` fails if any lesson is missing teaching material or
+a stage.
+
+### Adding run behavior
+
+Add a `RunSpec` override in `runSpecOverrides` when an example needs more than
+`go run <file>`:
+
+- `Kind: "test"` for test files.
+- `Args`, `Stdin`, `Env`, or `TempFixtures` for demo inputs.
+- `Kind: "manual"` with `ManualReason` for servers or interactive examples.
+- `InterruptAfter` for examples waiting on a signal.
+
+Prefer explicit notes over clever automation. A clear explanation of why an
+example is manual is better than a flaky or surprising run.
+
+## UI and copy guidelines
+
+- Keep the dark charcoal palette and the existing accent hierarchy in
+  `styles.go`; avoid adding loud colors.
+- Every rendered line must fit the terminal width. Use the helpers in
+  `renderer.go` (`wrapANSI`, `truncateANSI`, `renderBox`, `renderCanvas`)
+  instead of ad-hoc padding.
+- Test layouts at wide, medium, narrow, and tiny sizes. The minimum supported
+  size is 36×12; below that the app shows a centered resize notice and still
+  responds to quit/back keys.
+- Keep footer key hints accurate when adding shortcuts, and keep them within
+  the available width (they wrap automatically).
+- Opening a lesson must not mark it complete. Only explicit actions (`M` for a
+  lesson, `X` for an exercise) should change completion.
+- Run results must be matched to the lesson that requested them so stale async
+  results never appear on another lesson.
+
+## Testing
+
+Automated tests cover:
+
+- Lesson loading, ordering, metadata completeness, stages, and run overrides.
+- Expected-output parsing and abbreviation detection.
+- Progress persistence, reset, and corrupt-file handling.
+- Syntax highlighting preserving source text.
+- Layout dimensions, wrapping, boxes, and scroll bounds across terminal sizes.
+- Menu navigation, pagination, reset confirmation, reader panes, progress
+  actions, run-result rendering, stale result rejection, and narrow-layout
+  pane reveal.
+- Runner basics for `hello-world`, manual examples, and non-zero exit status.
+
+Before submitting a change, run the unit tests, `gofmt`, `go vet
+./cmd/gophl`, and the opt-in integration test if you touched the runner or
+lesson content.
+
+### Manual QA checklist
+
+Use a real terminal (or a PTY) to verify:
+
+1. Menu is centered and readable at 80×24, 120×40, 60×20, 40×12, and below
+   36×12.
+2. `↑`/`↓`, `Enter`, `N`/`P`, `X` reset confirmation (`y` confirms, any other
+   key cancels), and `Q` behave as documented.
+3. A wide reader shows Source and Expected Output side by side; a narrow
+   reader stacks them and `Tab`/`E` scrolls to the active pane.
+4. `R` runs `hello-world` and shows stdout; `testing-and-benchmarking` shows
+   `go test -v` output; `panic` shows stderr and a non-zero status without
+   crashing the app; manual lessons explain why they are not launched.
+5. `M` toggles lesson completion, `X` in Practice toggles exercise completion,
+   and both persist across restarts in `progress.json`.
+6. Resizing the terminal while on any screen never draws outside the window
+   or leaves artifacts.
+7. `Ctrl+C` exits cleanly and restores the terminal.
+
+## Attribution
+
+Keep the Go by Example attribution intact in documentation and embedded
+content. Lesson material is by Mark McGranaghan and licensed under CC BY 3.0
+(<https://creativecommons.org/licenses/by/3.0/>).
