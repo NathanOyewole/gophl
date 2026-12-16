@@ -49,3 +49,24 @@ func TestRunLessonExitStatus(t *testing.T) {
 		t.Fatalf("stderr should include go run status, got %q", res.Stderr)
 	}
 }
+
+func TestRunLessonSourceUsesTemporaryCopy(t *testing.T) {
+	lessons := testLessons(t)
+	lesson := findLesson(t, lessons, "hello-world")
+	source := strings.ReplaceAll(lesson.Source, "\"hello world\"", "\"Hello, playground!\"")
+	res := runLessonSource(lesson, source)
+	if res.ErrorText != "" {
+		t.Fatalf("run error: %s", res.ErrorText)
+	}
+	if strings.TrimSpace(res.Stdout) != "Hello, playground!" {
+		t.Fatalf("stdout = %q, want the modified greeting", res.Stdout)
+	}
+	if lesson.Source == source {
+		t.Fatal("test source was not modified")
+	}
+	// The embedded curriculum must remain untouched.
+	reloaded := findLesson(t, lessons, "hello-world")
+	if !strings.Contains(reloaded.Source, "fmt.Println(\"hello world\")") {
+		t.Fatal("embedded lesson source was modified")
+	}
+}

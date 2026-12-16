@@ -16,10 +16,40 @@ import (
 	"time"
 )
 
-// runLesson executes a lesson's Go source in an isolated temporary directory.
-// It never runs commands extracted from the lesson shell scripts.
+// runLesson executes a lesson's original Go source in an isolated temporary
+// directory. It never runs commands extracted from the lesson shell scripts.
 func runLesson(lesson Lesson) RunResult {
+	return runLessonSource(lesson, lesson.Source)
+}
+
+// runLessonSource executes the supplied source as a temporary copy of the
+// lesson. The embedded curriculum file is never modified.
+func runLessonSource(lesson Lesson, source string) RunResult {
+	return runLessonWithTest(lesson, source, lesson.Run, "")
+}
+
+// runLessonCompile checks that the supplied source compiles and that its
+// package tests compile, without running any tests.
+func runLessonCompile(lesson Lesson, source string) RunResult {
 	spec := lesson.Run
+	spec.Kind = "compile"
+	spec.ManualReason = ""
+	spec.InterruptAfter = 0
+	spec.Note = ""
+	return runLessonWithTest(lesson, source, spec, "")
+}
+
+// runLessonTest runs only the injected validation test for the supplied source.
+func runLessonTest(lesson Lesson, source, testSource string) RunResult {
+	spec := lesson.Run
+	spec.Kind = "custom-test"
+	spec.ManualReason = ""
+	spec.InterruptAfter = 0
+	spec.Note = ""
+	return runLessonWithTest(lesson, source, spec, testSource)
+}
+
+func runLessonWithTest(lesson Lesson, source string, spec RunSpec, testSource string) RunResult {
 	result := RunResult{LessonDir: lesson.Dir, Note: spec.Note}
 
 	if spec.Kind == "manual" || spec.ManualReason != "" {
@@ -46,6 +76,19 @@ func runLesson(lesson Lesson) RunResult {
 	if err := copyLessonFiles(lesson, dir); err != nil {
 		result.ErrorText = "Could not prepare the example files: " + err.Error()
 		return result
+	}
+
+	// The playground and validation operate on a temporary copy. Writing the
+	// source here is what makes that guarantee explicit.
+	if err := os.WriteFile(filepath.Join(dir, lesson.SourceFile), []byte(source), 0o644); err != nil {
+		result.ErrorText = "Could not prepare the example source: " + err.Error()
+		return result
+	}
+	if testSource != "" {
+		if err := os.WriteFile(filepath.Join(dir, "gophl_validation_test.go"), []byte(testSource), 0o644); err != nil {
+			result.ErrorText = "Could not prepare the validation test: " + err.Error()
+			return result
+		}
 	}
 
 	// Give each run its own temporary directory for os.TempDir(), so examples
@@ -156,6 +199,12 @@ func runLesson(lesson Lesson) RunResult {
 
 	var cmd *exec.Cmd
 	switch spec.Kind {
+	case "compile":
+		cmd = exec.CommandContext(ctx, goBin, "test", "-vet=off", "-run", "^$")
+		result.Command = "go test -vet=off -run ^$"
+	case "custom-test":
+		cmd = exec.CommandContext(ctx, goBin, "test", "-vet=off", "-run", "TestGophlExercise", "-v")
+		result.Command = "go test -vet=off -run TestGophlExercise -v"
 	case "test":
 		cmd = exec.CommandContext(ctx, goBin, "test", "-v")
 		result.Command = "go test -v"

@@ -30,6 +30,7 @@ type LessonModel struct {
 	lesson      Lesson
 	index       int
 	store       *ProgressStore
+	drafts      map[string]string
 	width       int
 	height      int
 	sourceLines []string
@@ -38,20 +39,30 @@ type LessonModel struct {
 	running     bool
 	runSeq      int
 	runResult   *RunResult
+	validating  bool
+	validateSeq int
+	validation  *ValidationResult
 	notice      string
+	editorMode  bool
+	editorDirty bool
+	editor      *TextEditor
 }
 
-func newLessonModel(lessons []Lesson, index int, store *ProgressStore, width, height int) *LessonModel {
+func newLessonModel(lessons []Lesson, index int, store *ProgressStore, drafts map[string]string, width, height int) *LessonModel {
 	if index < 0 {
 		index = 0
 	}
 	if index >= len(lessons) {
 		index = len(lessons) - 1
 	}
+	if drafts == nil {
+		drafts = make(map[string]string)
+	}
 	m := &LessonModel{
 		lessons: lessons,
 		index:   index,
 		store:   store,
+		drafts:  drafts,
 		width:   width,
 		height:  height,
 		pane:    paneOutput,
@@ -62,18 +73,49 @@ func newLessonModel(lessons []Lesson, index int, store *ProgressStore, width, he
 
 func (m *LessonModel) loadCurrent() {
 	m.lesson = m.lessons[m.index]
-	m.sourceLines = highlightGo(m.lesson.Source)
+	m.sourceLines = highlightGo(m.currentSource())
+	m.editor = newTextEditor(m.currentSource())
+	m.editorMode = false
 	m.scroll = 0
 	m.pane = paneOutput
 	m.running = false
 	m.runResult = nil
 	m.runSeq++
+	m.validating = false
+	m.validation = nil
+	m.validateSeq++
 	m.notice = ""
 	if m.store != nil {
 		if err := m.store.SetCurrent(m.lesson.Dir); err != nil {
 			m.notice = "Could not save progress: " + err.Error()
 		}
 	}
+}
+
+func (m *LessonModel) currentSource() string {
+	if m.drafts != nil {
+		if source, ok := m.drafts[m.lesson.Dir]; ok {
+			return source
+		}
+	}
+	return m.lesson.Source
+}
+
+func sameSource(a, b string) bool {
+	return strings.TrimRight(a, "\n") == strings.TrimRight(b, "\n")
+}
+
+func (m *LessonModel) hasDraft() bool {
+	return !sameSource(m.currentSource(), m.lesson.Source)
+}
+
+func (m *LessonModel) setDraft(source string) {
+	if sameSource(source, m.lesson.Source) {
+		delete(m.drafts, m.lesson.Dir)
+	} else {
+		m.drafts[m.lesson.Dir] = source
+	}
+	m.sourceLines = highlightGo(m.currentSource())
 }
 
 func (m *LessonModel) Index() int {
@@ -83,6 +125,9 @@ func (m *LessonModel) Index() int {
 func (m *LessonModel) Resize(width, height int) {
 	m.width = width
 	m.height = height
+	if m.editor != nil {
+		m.editor.SetSize(m.editorWidth(), m.editorHeight())
+	}
 	m.clampScroll()
 }
 
@@ -103,6 +148,34 @@ func (m *LessonModel) HandleRunResult(msg runResultMsg) {
 	m.runResult = &result
 	m.pane = paneRun
 	m.revealActivePane()
+}
+
+func (m *LessonModel) HandleValidationResult(msg validationResultMsg) {
+	if msg.seq != m.validateSeq || msg.result.LessonDir != m.lesson.Dir {
+		return
+	}
+	m.validating = false
+	result := msg.result
+	m.validation = &result
+	m.pane = panePractice
+	m.revealActivePane()
+	if result.Passed && m.store != nil {
+		if err := m.store.SetExerciseComplete(m.lesson.Dir, true); err != nil {
+			m.notice = "Could not save progress: " + err.Error()
+		} else if err := m.store.SetComplete(m.lesson.Dir, true); err != nil {
+			m.notice = "Could not save progress: " + err.Error()
+		} else {
+			m.notice = ""
+		}
+	} else if !result.Passed && m.store != nil && m.hasDraft() {
+		// A changed copy that no longer validates should not keep claiming a
+		// passing exercise. Lesson completion is a separate milestone.
+		if m.store.IsExerciseComplete(m.lesson.Dir) {
+			if err := m.store.SetExerciseComplete(m.lesson.Dir, false); err != nil {
+				m.notice = "Could not save progress: " + err.Error()
+			}
+		}
+	}
 }
 
 // revealActivePane brings the reading pane into view. In the wide layout both
@@ -133,12 +206,26 @@ func (m *LessonModel) Update(msg tea.Msg) (tea.Cmd, lessonIntent) {
 }
 
 func (m *LessonModel) handleKey(key tea.KeyMsg) (tea.Cmd, lessonIntent) {
+	if m.editorMode {
+		return m.handleEditorKey(key)
+	}
+
 	switch key.String() {
+	case "ctrl+e":
+		m.openEditor()
+		return nil, lessonIntent{}
+
 	case "b", "B", "esc", "q", "Q":
 		return nil, lessonIntent{back: true}
 
 	case "ctrl+c":
 		return nil, lessonIntent{quit: true}
+
+	case "ctrl+n":
+		if index, ok := recommendedIndex(m.lessons, m.store, m.index); ok {
+			m.openIndex(index)
+		}
+		return nil, lessonIntent{}
 
 	case "n", "N", "right":
 		if m.index < len(m.lessons)-1 {
@@ -170,20 +257,23 @@ func (m *LessonModel) handleKey(key tea.KeyMsg) (tea.Cmd, lessonIntent) {
 		return nil, lessonIntent{}
 
 	case "r", "R":
-		if m.running {
-			return nil, lessonIntent{}
+		return m.startRun()
+
+	case "v", "V":
+		return m.startValidation()
+
+	case "s", "S":
+		if m.store != nil {
+			bookmarked, err := m.store.ToggleBookmark(m.lesson.Dir)
+			if err != nil {
+				m.notice = "Could not save bookmark: " + err.Error()
+			} else if bookmarked {
+				m.notice = "Bookmarked " + m.lesson.Title + "."
+			} else {
+				m.notice = "Removed bookmark from " + m.lesson.Title + "."
+			}
 		}
-		m.running = true
-		m.runResult = nil
-		m.pane = paneRun
-		m.revealActivePane()
-		m.runSeq++
-		seq := m.runSeq
-		lesson := m.lesson
-		cmd := func() tea.Msg {
-			return runResultMsg{seq: seq, result: runLesson(lesson)}
-		}
-		return cmd, lessonIntent{}
+		return nil, lessonIntent{}
 
 	case "m", "M":
 		if m.store != nil {
@@ -192,24 +282,6 @@ func (m *LessonModel) handleKey(key tea.KeyMsg) (tea.Cmd, lessonIntent) {
 			} else {
 				m.notice = ""
 			}
-		}
-		return nil, lessonIntent{}
-
-	case "x", "X":
-		if m.pane == panePractice && m.store != nil {
-			done := !m.store.IsExerciseComplete(m.lesson.Dir)
-			if done {
-				m.store.Data.Exercises[m.lesson.Dir] = true
-				m.store.Data.Completed[m.lesson.Dir] = true
-			} else {
-				delete(m.store.Data.Exercises, m.lesson.Dir)
-			}
-			if err := m.store.Save(); err != nil {
-				m.notice = "Could not save progress: " + err.Error()
-			} else {
-				m.notice = ""
-			}
-			m.clampScroll()
 		}
 		return nil, lessonIntent{}
 	}
@@ -235,6 +307,125 @@ func (m *LessonModel) handleKey(key tea.KeyMsg) (tea.Cmd, lessonIntent) {
 	}
 	m.scroll = clampInt(m.scroll, 0, layout.maxScroll())
 	return nil, lessonIntent{}
+}
+
+func (m *LessonModel) openEditor() {
+	m.editorMode = true
+	m.editorDirty = false
+	m.editor.SetText(m.currentSource())
+	m.editor.SetSize(m.editorWidth(), m.editorHeight())
+	m.pane = panePractice
+	m.notice = ""
+}
+
+func (m *LessonModel) closeEditor() {
+	if m.editorDirty {
+		m.setDraft(m.editor.String())
+	}
+	m.editorDirty = false
+	m.editorMode = false
+}
+
+func (m *LessonModel) resetDraft() {
+	m.setDraft(m.lesson.Source)
+	m.editor.SetText(m.lesson.Source)
+	m.editorDirty = false
+	m.notice = "Playground reset to the original example."
+}
+
+func (m *LessonModel) handleEditorKey(key tea.KeyMsg) (tea.Cmd, lessonIntent) {
+	switch key.String() {
+	case "ctrl+e", "esc":
+		m.closeEditor()
+		return nil, lessonIntent{}
+	case "ctrl+r":
+		m.resetDraft()
+		return nil, lessonIntent{}
+	case "ctrl+g", "f5":
+		m.closeEditor()
+		return m.startRun()
+	case "ctrl+c":
+		return nil, lessonIntent{quit: true}
+	}
+	changed, _ := m.editor.Update(key)
+	if changed {
+		m.editorDirty = true
+		m.setDraft(m.editor.String())
+	}
+	return nil, lessonIntent{}
+}
+
+func (m *LessonModel) startRun() (tea.Cmd, lessonIntent) {
+	if m.running {
+		return nil, lessonIntent{}
+	}
+	source := m.currentSource()
+	playground := m.hasDraft()
+	m.running = true
+	m.runResult = nil
+	m.pane = paneRun
+	m.revealActivePane()
+	m.runSeq++
+	seq := m.runSeq
+	lesson := m.lesson
+	cmd := func() tea.Msg {
+		result := runLessonSource(lesson, source)
+		result.Playground = playground
+		return runResultMsg{seq: seq, result: result}
+	}
+	return cmd, lessonIntent{}
+}
+
+func (m *LessonModel) startValidation() (tea.Cmd, lessonIntent) {
+	if m.validating {
+		return nil, lessonIntent{}
+	}
+	source := m.currentSource()
+	m.validating = true
+	m.validation = nil
+	m.pane = panePractice
+	m.notice = ""
+	m.revealActivePane()
+	m.validateSeq++
+	seq := m.validateSeq
+	lesson := m.lesson
+	cmd := func() tea.Msg {
+		return validationResultMsg{seq: seq, result: validateExercise(lesson, source)}
+	}
+	return cmd, lessonIntent{}
+}
+
+func (m *LessonModel) editorWidth() int {
+	width := m.width - 6
+	if width > 96 {
+		width = 96
+	}
+	return max(20, width)
+}
+
+func (m *LessonModel) editorHeight() int {
+	height := m.height - 8
+	if height > 24 {
+		height = 24
+	}
+	return max(3, height)
+}
+
+// EditorView renders the playground editor as a modal box.
+func (m *LessonModel) EditorView() []string {
+	width := m.editorWidth()
+	codeHeight := m.editorHeight()
+	m.editor.SetSize(width-2, codeHeight)
+	content := m.editor.ViewLines()
+	content = append(content, stFaint.Render(strings.Repeat("─", max(1, width-2))))
+	hints := []keyHint{
+		{"Ctrl+G", "Run"},
+		{"Ctrl+R", "Reset"},
+		{"Esc", "Close"},
+	}
+	content = append(content, renderHints(hints, max(1, width-2))...)
+	title := "PLAYGROUND · " + strings.ToUpper(m.lesson.Title)
+	return renderBoxTitled(title, "TEMPORARY COPY", content, width, len(content)+2)
 }
 
 func (m *LessonModel) cyclePane(direction int) {
@@ -275,6 +466,13 @@ func clampInt(v, lo, hi int) int {
 		return hi
 	}
 	return v
+}
+
+func (m *LessonModel) sourceTitle() string {
+	if m.hasDraft() {
+		return "SOURCE CODE · PLAYGROUND"
+	}
+	return "SOURCE CODE"
 }
 
 func (m *LessonModel) paneTitle() string {
@@ -437,16 +635,13 @@ func (m *LessonModel) hintLines(cw int) []string {
 		{"↑↓", "Scroll"},
 		{"Tab", "Pane"},
 		{"R", "Run"},
-		{"E", "Practice"},
+		{"Ctrl+E", "Edit"},
+		{"V", "Validate"},
+		{"S", "Star"},
+		{"M", "Complete"},
+		{"Ctrl+N", "Next"},
+		{"B", "Back"},
 	}
-	if m.pane == panePractice {
-		hints = append(hints, keyHint{"X", "Exercise"})
-	}
-	hints = append(hints,
-		keyHint{"M", "Complete"},
-		keyHint{"N/P", "Lesson"},
-		keyHint{"B", "Back"},
-	)
 	return renderHints(hints, cw)
 }
 
@@ -454,8 +649,8 @@ func (m *LessonModel) minimalHintLines(cw int) []string {
 	hints := []keyHint{
 		{"Tab", "Pane"},
 		{"R", "Run"},
-		{"E", "Practice"},
-		{"N/P", "Lesson"},
+		{"Ctrl+E", "Edit"},
+		{"V", "Validate"},
 		{"B", "Back"},
 	}
 	return renderHints(hints, cw)
@@ -591,15 +786,98 @@ func (m *LessonModel) buildPracticeLines(width int) []string {
 	}
 
 	out = append(out, "")
+	out = append(out, stSection.Render("HOW TO PRACTISE"))
+	out = append(out, wrapANSI(stMuted.Render("Press Ctrl+E to edit a temporary copy. Run it with R, then press V to validate. Your edits stay in memory while you move between panes."), width)...)
+
+	out = append(out, "")
 	out = append(out, stSection.Render("STATUS"))
 	lessonDone := m.store != nil && m.store.IsComplete(m.lesson.Dir)
 	exerciseDone := m.store != nil && m.store.IsExerciseComplete(m.lesson.Dir)
 	out = append(out, statusCheckLine("Lesson", lessonDone))
 	out = append(out, statusCheckLine("Exercise", exerciseDone))
+	if m.hasDraft() {
+		out = append(out, stBadge.Render("● Playground copy modified"))
+	}
 
 	out = append(out, "")
-	note := "Press X to toggle exercise completion. Completing the exercise also marks the lesson complete."
-	out = append(out, wrapANSI(stMuted.Render(note), width)...)
+	if m.validating {
+		out = append(out, stAccent.Render("Validating your playground copy..."))
+		return out
+	}
+	if m.validation != nil {
+		out = append(out, renderValidation(*m.validation, width)...)
+	} else {
+		note := "Validation is explicit: gophl compiles your changed copy and applies this lesson's checks. Opening the exercise never marks it complete."
+		out = append(out, wrapANSI(stMuted.Render(note), width)...)
+	}
+	return out
+}
+
+func renderValidation(result ValidationResult, width int) []string {
+	var out []string
+	header := stSection.Render("VALIDATION")
+	out = append(out, header+stMuted.Render("  ·  "+result.Strategy))
+	if result.Passed {
+		out = append(out, stSuccess.Render("✓ Exercise validated"))
+	} else {
+		out = append(out, stError.Render("✗ Exercise not validated"))
+	}
+	if result.Note != "" {
+		out = append(out, wrapANSI(stMuted.Render(result.Note), width)...)
+	}
+	out = append(out, "")
+	for _, check := range result.Checks {
+		mark := stSuccess.Render("✓")
+		if !check.Passed {
+			mark = stError.Render("✗")
+		}
+		line := mark + " " + stText.Render(check.Name)
+		if check.Detail != "" && !check.Passed {
+			line += stMuted.Render("  —  " + check.Detail)
+		}
+		out = append(out, wrapANSI(line, width)...)
+	}
+	if result.Expected != "" || result.Actual != "" {
+		out = append(out, "")
+		out = append(out, stSection.Render("EXPECTED VS ACTUAL"))
+		if result.Passed && !sameText(result.Expected, result.Actual) {
+			out = append(out, stSuccess.Render("The expected lines appear in the output."))
+			out = append(out, wrapHard(stDiffContext.Render("  "+expandTabs(result.Actual)), width, true)...)
+		} else {
+			out = append(out, renderDiff(result, width)...)
+		}
+	}
+	if result.Output != "" {
+		out = append(out, "")
+		out = append(out, stSection.Render("COMPILER / TEST OUTPUT"))
+		for _, line := range strings.Split(result.Output, "\n") {
+			out = append(out, wrapHard(stErrorSoft.Render(expandTabs(line)), width, true)...)
+		}
+	}
+	return out
+}
+
+func renderDiff(result ValidationResult, width int) []string {
+	if len(result.Diff) == 0 {
+		if result.Expected == "" && result.Actual == "" {
+			return []string{stMuted.Render("Both expected and actual output are empty.")}
+		}
+		return []string{
+			stDiffRemove.Render("- expected: ") + stOutput.Render(result.Expected),
+			stDiffAdd.Render("+ actual:   ") + stOutput.Render(result.Actual),
+		}
+	}
+	var out []string
+	for _, line := range result.Diff {
+		switch line.Kind {
+		case -1:
+			out = append(out, wrapHard(stDiffRemove.Render("- "+expandTabs(line.Text)), width, true)...)
+		case 1:
+			out = append(out, wrapHard(stDiffAdd.Render("+ "+expandTabs(line.Text)), width, true)...)
+		default:
+			out = append(out, wrapHard(stDiffContext.Render("  "+expandTabs(line.Text)), width, true)...)
+		}
+	}
 	return out
 }
 
@@ -665,6 +943,10 @@ func (m *LessonModel) buildRunLines(width int) []string {
 		out = append(out, "")
 		out = append(out, wrapANSI(stMuted.Render(res.Note), width)...)
 	}
+	if res.Playground {
+		out = append(out, "")
+		out = append(out, wrapANSI(stBadge.Render("Ran your playground copy — the bundled example was not changed."), width)...)
+	}
 
 	stdout := normalizeOutput(res.Stdout)
 	stderr := normalizeOutput(res.Stderr)
@@ -727,7 +1009,7 @@ func (m *LessonModel) View() string {
 		}
 		left := sliceWindow(layout.codeLines, m.scroll, innerH)
 		right := sliceWindow(layout.paneLines, m.scroll, innerH)
-		leftBox := renderBoxTitled("SOURCE CODE", scrollSuffix, left, layout.leftWidth, layout.bodyHeight)
+		leftBox := renderBoxTitled(m.sourceTitle(), scrollSuffix, left, layout.leftWidth, layout.bodyHeight)
 		rightBox := renderBoxTitled(m.paneTitle(), scrollSuffix, right, layout.rightWidth, layout.bodyHeight)
 		body = make([]string, 0, layout.bodyHeight)
 		for i := 0; i < layout.bodyHeight; i++ {
@@ -740,7 +1022,7 @@ func (m *LessonModel) View() string {
 			end := min(m.scroll+layout.bodyHeight, docTotal)
 			scrollSuffix = fmt.Sprintf("%d-%d/%d", m.scroll+1, end, docTotal)
 		}
-		codeBox := renderBoxTitled("SOURCE CODE", scrollSuffix, layout.codeLines, layout.contentWidth, layout.codeBoxH)
+		codeBox := renderBoxTitled(m.sourceTitle(), scrollSuffix, layout.codeLines, layout.contentWidth, layout.codeBoxH)
 		paneBox := renderBoxTitled(m.paneTitle(), scrollSuffix, layout.paneLines, layout.contentWidth, layout.paneBoxH)
 		doc := make([]string, 0, layout.codeBoxH+1+layout.paneBoxH)
 		doc = append(doc, codeBox...)

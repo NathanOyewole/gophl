@@ -42,7 +42,7 @@ func assertCanvas(t *testing.T, view string, width, height int) {
 	}
 }
 
-func sendKey(app *App, key string) {
+func sendKey(app *App, key string) tea.Cmd {
 	var msg tea.KeyMsg
 	switch key {
 	case "enter":
@@ -61,10 +61,21 @@ func sendKey(app *App, key string) {
 		msg = tea.KeyMsg{Type: tea.KeyPgDown}
 	case "pgup":
 		msg = tea.KeyMsg{Type: tea.KeyPgUp}
+	case "ctrl+e":
+		msg = tea.KeyMsg{Type: tea.KeyCtrlE}
+	case "ctrl+r":
+		msg = tea.KeyMsg{Type: tea.KeyCtrlR}
+	case "ctrl+g":
+		msg = tea.KeyMsg{Type: tea.KeyCtrlG}
+	case "ctrl+n":
+		msg = tea.KeyMsg{Type: tea.KeyCtrlN}
+	case "ctrl+u":
+		msg = tea.KeyMsg{Type: tea.KeyCtrlU}
 	default:
 		msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
 	}
-	app.Update(msg)
+	_, cmd := app.Update(msg)
+	return cmd
 }
 
 func resizeApp(app *App, width, height int) {
@@ -195,18 +206,34 @@ func TestReaderPanesAndProgress(t *testing.T) {
 		t.Fatal("M should unmark lesson complete")
 	}
 
-	// X in practice pane toggles exercise and marks the lesson complete.
-	sendKey(app, "x")
-	if !store.IsExerciseComplete("hello-world") || !store.IsComplete("hello-world") {
-		t.Fatal("X should complete exercise and lesson")
+	// Validation never marks an unchanged exercise complete.
+	cmd := sendKey(app, "v")
+	if cmd == nil {
+		t.Fatal("V should start validation")
 	}
-	sendKey(app, "x")
+	app.Update(cmd())
+	if app.lesson.validation == nil || app.lesson.validation.Passed {
+		t.Fatal("validating an unchanged copy should fail")
+	}
 	if store.IsExerciseComplete("hello-world") {
-		t.Fatal("X should unmark exercise")
+		t.Fatal("failed validation should not complete the exercise")
 	}
 
-	// Exercise persists across restart.
-	sendKey(app, "x")
+	// A changed, valid playground copy passes validation and persists.
+	app.lesson.setDraft(strings.ReplaceAll(lessons[0].Source, "\"hello world\"", "\"Hello, Bola!\""))
+	cmd = sendKey(app, "v")
+	if cmd == nil {
+		t.Fatal("V should start validation")
+	}
+	app.Update(cmd())
+	if app.lesson.validation == nil || !app.lesson.validation.Passed {
+		t.Fatalf("valid exercise should pass: %+v", app.lesson.validation)
+	}
+	if !store.IsExerciseComplete("hello-world") || !store.IsComplete("hello-world") {
+		t.Fatal("passing validation should complete exercise and lesson")
+	}
+
+	// Exercise completion persists across restart.
 	reloaded := loadProgressStoreFrom(store.path)
 	if !reloaded.IsExerciseComplete("hello-world") {
 		t.Fatal("exercise completion did not persist")

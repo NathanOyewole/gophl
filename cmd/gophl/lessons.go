@@ -125,6 +125,12 @@ func loadLesson(title, slug string, index int, stage string) (Lesson, error) {
 
 	meta := metadataByDir[slug]
 	outputNote := outputNotes[slug]
+	if spec, ok := validationSpecs[slug]; ok {
+		meta.Exercise.Validation = &spec
+	} else {
+		fallback := ValidationSpec{Kind: "compile"}
+		meta.Exercise.Validation = &fallback
+	}
 	if foundScript == "" {
 		outputNote = joinNotes(outputNote, "No expected-output script is bundled with this lesson.")
 	} else if !stepsHaveOutput(steps) {

@@ -244,3 +244,57 @@ func sliceWindow(lines []string, offset, window int) []string {
 	}
 	return lines[offset:end]
 }
+
+// renderModal places an opaque block of lines on top of an already-rendered
+// full-screen canvas. The base is preserved around the modal, while the modal
+// itself must provide its own background.
+func renderModal(base []string, modal []string, width, height int) string {
+	if width < 1 {
+		width = 1
+	}
+	if height < 1 {
+		height = 1
+	}
+
+	rows := make([]string, height)
+	for i := range rows {
+		if i < len(base) {
+			rows[i] = padTo(base[i], width)
+		} else {
+			rows[i] = bgSpaces(width)
+		}
+	}
+	if len(modal) == 0 {
+		return strings.Join(rows, "\n")
+	}
+
+	modalWidth := 0
+	for _, line := range modal {
+		if w := ansi.StringWidth(line); w > modalWidth {
+			modalWidth = w
+		}
+	}
+	if modalWidth > width {
+		modalWidth = width
+	}
+	top := max(0, (height-len(modal))/2)
+	left := max(0, (width-modalWidth)/2)
+
+	for i, line := range modal {
+		row := top + i
+		if row >= height {
+			break
+		}
+		line = padTo(truncateANSI(line, modalWidth), modalWidth)
+		prefix := truncateANSI(rows[row], left)
+		if w := ansi.StringWidth(prefix); w < left {
+			prefix += bgSpaces(left - w)
+		}
+		right := width - left - modalWidth
+		if right < 0 {
+			right = 0
+		}
+		rows[row] = prefix + line + bgSpaces(right)
+	}
+	return strings.Join(rows, "\n")
+}

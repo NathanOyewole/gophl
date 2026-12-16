@@ -30,6 +30,37 @@ func loadProgressStore() *ProgressStore {
 	return loadProgressStoreFrom(defaultProgressPath())
 }
 
+// firstIncompleteIndex returns the earliest lesson in curriculum order that
+// has not been completed.
+func firstIncompleteIndex(lessons []Lesson, store *ProgressStore) (int, bool) {
+	for i, lesson := range lessons {
+		if store == nil || !store.IsComplete(lesson.Dir) {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// recommendedIndex returns the next lesson to study from the reader. It skips
+// the current lesson so the shortcut always moves forward, following
+// curriculum order and wrapping only when necessary.
+func recommendedIndex(lessons []Lesson, store *ProgressStore, current int) (int, bool) {
+	if len(lessons) == 0 {
+		return 0, false
+	}
+	if current < 0 {
+		current = 0
+	}
+	for offset := 1; offset <= len(lessons); offset++ {
+		index := (current + offset) % len(lessons)
+		lesson := lessons[index]
+		if store == nil || !store.IsComplete(lesson.Dir) {
+			return index, true
+		}
+	}
+	return (current + 1) % len(lessons), true
+}
+
 func loadProgressStoreFrom(path string) *ProgressStore {
 	store := &ProgressStore{path: path, Data: newProgress()}
 
@@ -52,7 +83,10 @@ func loadProgressStoreFrom(path string) *ProgressStore {
 	if loaded.Exercises == nil {
 		loaded.Exercises = map[string]bool{}
 	}
-	loaded.Version = 1
+	if loaded.Bookmarks == nil {
+		loaded.Bookmarks = map[string]bool{}
+	}
+	loaded.Version = 2
 	store.Data = loaded
 	return store
 }
@@ -67,7 +101,10 @@ func (s *ProgressStore) Save() error {
 	if s.Data.Exercises == nil {
 		s.Data.Exercises = map[string]bool{}
 	}
-	s.Data.Version = 1
+	if s.Data.Bookmarks == nil {
+		s.Data.Bookmarks = map[string]bool{}
+	}
+	s.Data.Version = 2
 
 	dir := filepath.Dir(s.path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -145,6 +182,27 @@ func (s *ProgressStore) SetExerciseComplete(dir string, complete bool) error {
 		delete(s.Data.Exercises, dir)
 	}
 	return s.Save()
+}
+
+func (s *ProgressStore) IsBookmarked(dir string) bool {
+	return s != nil && s.Data.Bookmarks[dir]
+}
+
+func (s *ProgressStore) SetBookmarked(dir string, bookmarked bool) error {
+	if bookmarked {
+		s.Data.Bookmarks[dir] = true
+	} else {
+		delete(s.Data.Bookmarks, dir)
+	}
+	return s.Save()
+}
+
+func (s *ProgressStore) ToggleBookmark(dir string) (bool, error) {
+	next := !s.Data.Bookmarks[dir]
+	if err := s.SetBookmarked(dir, next); err != nil {
+		return next, err
+	}
+	return next, nil
 }
 
 func (s *ProgressStore) ToggleExercise(dir string) (bool, error) {

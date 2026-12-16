@@ -33,6 +33,7 @@ type Exercise struct {
 	Prompt       string
 	Requirements []string
 	Hint         string
+	Validation   *ValidationSpec
 }
 
 // RunSpec describes how an example should be executed.
@@ -51,16 +52,17 @@ type RunSpec struct {
 
 // RunResult is the outcome of executing an example.
 type RunResult struct {
-	LessonDir string
-	Command   string
-	Stdout    string
-	Stderr    string
-	ExitCode  int
-	Duration  time.Duration
-	TimedOut  bool
-	Manual    bool
-	ErrorText string
-	Note      string
+	LessonDir  string
+	Command    string
+	Stdout     string
+	Stderr     string
+	ExitCode   int
+	Duration   time.Duration
+	TimedOut   bool
+	Manual     bool
+	Playground bool
+	ErrorText  string
+	Note       string
 }
 
 // Progress is persisted locally as human-readable JSON.
@@ -68,14 +70,16 @@ type Progress struct {
 	Version       int             `json:"version"`
 	Completed     map[string]bool `json:"completed_lessons"`
 	Exercises     map[string]bool `json:"completed_exercises"`
+	Bookmarks     map[string]bool `json:"bookmarked_lessons,omitempty"`
 	CurrentLesson string          `json:"current_lesson,omitempty"`
 }
 
 func newProgress() Progress {
 	return Progress{
-		Version:   1,
+		Version:   2,
 		Completed: map[string]bool{},
 		Exercises: map[string]bool{},
+		Bookmarks: map[string]bool{},
 	}
 }
 

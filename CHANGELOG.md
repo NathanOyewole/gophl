@@ -3,7 +3,60 @@
 All notable changes to gophl are documented here. The format follows the spirit
 of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased] — 2026-12-15
+## [0.2.0] — Unreleased
+
+### Added
+
+- **Fuzzy search palette** — press `/` from the menu or lesson reader to search
+  lesson titles, concepts, stages, notes, exercises, and source lines. Results
+  are ranked, matching text is highlighted, navigation is keyboard-first, and
+  `Esc` restores the previous screen and selection without losing state.
+- **Modal search overlay** — the search palette sits over the current screen at
+  every supported terminal size instead of replacing the user's context.
+- **Temporary-copy playground** — press `Ctrl+E` to edit a lesson in a focused
+  editor. Edits live in memory for the session, are never written into the
+  embedded curriculum, and can be run with `Ctrl+G` (or `R` from the reader) and
+  discarded with `Ctrl+R`. Compile errors, panics, stderr, and non-zero exits
+  stay visible in the Run Result pane.
+- **Explicit exercise validation** — press `V` in the reader to validate the
+  playground copy. Every validation compiles the changed source and then applies
+  the lesson's strategy: expected stdout, custom Go tests, required function or
+  type signatures, or a compile-only fallback. Passing marks the exercise and
+  lesson complete; opening an exercise or toggling a checkbox never does.
+- **Output diffs** — deterministic exercises compare expected and actual stdout
+  line by line and show a compact diff. Dynamic examples are validated by
+  compilation, signatures, or tests instead of brittle output matching.
+- **Bookmarks and filters** — press `B` in the menu or `S` in the reader to
+  bookmark a lesson. The menu cycles status filters (all, incomplete, completed,
+  bookmarked) with `F` and stage filters with `S`, preserving the current
+  selection whenever it still matches.
+- **Next recommended shortcut** — `Ctrl+N` opens the next lesson in curriculum
+  order, preferring the earliest incomplete lesson from the menu and the next
+  incomplete lesson from the reader.
+- **Application license and CI** — the application code is MIT licensed while
+  the embedded Go by Example content keeps its CC BY 3.0 attribution. GitHub
+  Actions checks formatting, tests, vet, and builds on Linux, macOS, and
+  Windows.
+
+### Changed
+
+- Progress JSON now records bookmarked lessons and writes version 2. Existing
+  version 1 files load without migration steps.
+- The reader footer now advertises `Ctrl+E`, `V`, `S`, and `Ctrl+N`; `X` no
+  longer toggles exercise completion manually.
+- Reader runs use the current playground copy when one exists and clearly label
+  the result as a temporary copy.
+
+### Verification
+
+- `go test ./...` passes, including search, playground, validation, filter,
+  bookmark, and recommended-lesson tests.
+- `go vet ./cmd/gophl` and `gofmt -l cmd/gophl/*.go` are clean.
+- A PTY smoke test covers search from the menu and reader, modal Esc
+  restoration, playground editing, running a draft, resetting it, failed and
+  passing validation, bookmark filters, and clean exit.
+
+## [0.1.0] — 2026-12-15
 
 ### Added
 

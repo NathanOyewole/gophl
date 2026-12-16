@@ -91,6 +91,43 @@ var (
 			Foreground(lipgloss.Color(colorBorder)).
 			Background(bgColor)
 
+	stSearchMatch = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorAmber)).
+			Background(bgColor).
+			Bold(true).
+			Underline(true)
+
+	stSearchMatchSelected = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorAmber)).
+				Background(lipgloss.Color(colorSelection)).
+				Bold(true).
+				Underline(true)
+
+	stSearchCursor = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorBg)).
+			Background(lipgloss.Color(colorAccent))
+
+	stDiffAdd = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorGreen)).
+			Background(bgColor)
+
+	stDiffRemove = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorRed)).
+			Background(bgColor)
+
+	stDiffContext = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorMuted)).
+			Background(bgColor)
+
+	stEditorCursor = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorBg)).
+			Background(lipgloss.Color(colorAccent)).
+			Bold(true)
+
+	stBadge = lipgloss.NewStyle().
+		Foreground(lipgloss.Color(colorAmber)).
+		Background(bgColor)
+
 	stSelected = lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colorText)).
 			Background(lipgloss.Color(colorSelection)).

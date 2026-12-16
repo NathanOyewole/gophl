@@ -14,6 +14,28 @@ type menuIntent struct {
 	quit  bool
 }
 
+type menuFilter int
+
+const (
+	filterAll menuFilter = iota
+	filterIncomplete
+	filterCompleted
+	filterBookmarked
+)
+
+func (f menuFilter) label() string {
+	switch f {
+	case filterIncomplete:
+		return "INCOMPLETE"
+	case filterCompleted:
+		return "COMPLETED"
+	case filterBookmarked:
+		return "BOOKMARKED"
+	default:
+		return "ALL"
+	}
+}
+
 // MenuModel is the interactive lesson catalogue.
 type MenuModel struct {
 	lessons      []Lesson
@@ -21,6 +43,8 @@ type MenuModel struct {
 	width        int
 	height       int
 	selected     int
+	filter       menuFilter
+	stageFilter  string
 	confirmReset bool
 	notice       string
 }
@@ -61,6 +85,78 @@ func (m *MenuModel) SelectIndex(index int) {
 	m.selected = index
 	m.confirmReset = false
 	m.notice = ""
+}
+
+// stageOptions returns the curriculum stages in order, prefixed by an empty
+// value meaning "all stages".
+func (m *MenuModel) stageOptions() []string {
+	options := []string{""}
+	seen := map[string]bool{"": true}
+	for _, lesson := range m.lessons {
+		if !seen[lesson.Stage] {
+			seen[lesson.Stage] = true
+			options = append(options, lesson.Stage)
+		}
+	}
+	return options
+}
+
+// visibleIndices applies the stage and status filters while retaining
+// curriculum order.
+func (m *MenuModel) visibleIndices() []int {
+	visible := make([]int, 0, len(m.lessons))
+	for i, lesson := range m.lessons {
+		if m.stageFilter != "" && lesson.Stage != m.stageFilter {
+			continue
+		}
+		done := m.store != nil && m.store.IsComplete(lesson.Dir)
+		marked := m.store != nil && m.store.IsBookmarked(lesson.Dir)
+		switch m.filter {
+		case filterIncomplete:
+			if done {
+				continue
+			}
+		case filterCompleted:
+			if !done {
+				continue
+			}
+		case filterBookmarked:
+			if !marked {
+				continue
+			}
+		}
+		visible = append(visible, i)
+	}
+	return visible
+}
+
+func (m *MenuModel) selectedPosition(visible []int) int {
+	for pos, index := range visible {
+		if index == m.selected {
+			return pos
+		}
+	}
+	return -1
+}
+
+// normalizeSelection keeps the current lesson selected when it still matches
+// the active filters; otherwise it moves to the first visible lesson.
+func (m *MenuModel) normalizeSelection() {
+	visible := m.visibleIndices()
+	if len(visible) == 0 {
+		return
+	}
+	if m.selectedPosition(visible) >= 0 {
+		return
+	}
+	m.selected = visible[0]
+}
+
+func (m *MenuModel) stageLabel() string {
+	if m.stageFilter == "" {
+		return "ALL STAGES"
+	}
+	return strings.ToUpper(m.stageFilter)
 }
 
 func menuContentWidth(width int) int {
@@ -135,46 +231,109 @@ func (m *MenuModel) Update(msg tea.Msg) (tea.Cmd, menuIntent) {
 	}
 
 	perPage := m.perPage()
-	total := len(m.lessons)
-	if total == 0 {
+	visible := m.visibleIndices()
+	total := len(visible)
+	if len(m.lessons) == 0 {
 		if k == "q" || k == "Q" {
 			return nil, menuIntent{quit: true}
 		}
 		return nil, menuIntent{}
+	}
+	if total == 0 {
+		switch k {
+		case "q", "Q":
+			return nil, menuIntent{quit: true}
+		case "f", "F":
+			m.filter = (m.filter + 1) % 4
+			m.normalizeSelection()
+		case "s", "S":
+			options := m.stageOptions()
+			next := 0
+			for i, option := range options {
+				if option == m.stageFilter {
+					next = (i + 1) % len(options)
+					break
+				}
+			}
+			m.stageFilter = options[next]
+			m.normalizeSelection()
+		}
+		return nil, menuIntent{}
+	}
+
+	pos := m.selectedPosition(visible)
+	if pos < 0 {
+		pos = 0
+		m.selected = visible[0]
 	}
 
 	switch k {
 	case "q", "Q":
 		return nil, menuIntent{quit: true}
 	case "up", "k":
-		if m.selected > 0 {
-			m.selected--
-		} else {
-			m.selected = total - 1
+		pos--
+		if pos < 0 {
+			pos = total - 1
 		}
+		m.selected = visible[pos]
 	case "down", "j":
-		if m.selected < total-1 {
-			m.selected++
-		} else {
-			m.selected = 0
+		pos++
+		if pos >= total {
+			pos = 0
 		}
+		m.selected = visible[pos]
 	case "n", "N", "right", "l":
-		page := m.selected / perPage
+		page := pos / perPage
 		totalPages := (total + perPage - 1) / perPage
 		if page < totalPages-1 {
-			m.selected = (page + 1) * perPage
+			pos = (page + 1) * perPage
 		}
+		m.selected = visible[min(pos, total-1)]
 	case "p", "P", "left", "h":
-		page := m.selected / perPage
+		page := pos / perPage
 		if page > 0 {
-			m.selected = (page - 1) * perPage
+			pos = (page - 1) * perPage
 		}
+		m.selected = visible[min(pos, total-1)]
 	case "home", "g":
-		m.selected = 0
+		m.selected = visible[0]
 	case "end", "G":
-		m.selected = total - 1
+		m.selected = visible[total-1]
 	case "enter":
 		return nil, menuIntent{open: true, index: m.selected}
+	case "ctrl+n":
+		if index, ok := firstIncompleteIndex(m.lessons, m.store); ok {
+			return nil, menuIntent{open: true, index: index}
+		}
+		if index, ok := recommendedIndex(m.lessons, m.store, m.selected); ok {
+			return nil, menuIntent{open: true, index: index}
+		}
+	case "f", "F":
+		m.filter = (m.filter + 1) % 4
+		m.normalizeSelection()
+	case "s", "S":
+		options := m.stageOptions()
+		next := 0
+		for i, option := range options {
+			if option == m.stageFilter {
+				next = (i + 1) % len(options)
+				break
+			}
+		}
+		m.stageFilter = options[next]
+		m.normalizeSelection()
+	case "b", "B":
+		if m.store != nil {
+			bookmarked, err := m.store.ToggleBookmark(m.lessons[m.selected].Dir)
+			if err != nil {
+				m.notice = "Could not save bookmark: " + err.Error()
+			} else if bookmarked {
+				m.notice = "Bookmarked " + m.lessons[m.selected].Title + "."
+			} else {
+				m.notice = "Removed bookmark from " + m.lessons[m.selected].Title + "."
+			}
+			m.normalizeSelection()
+		}
 	case "x", "X":
 		m.confirmReset = true
 	}
@@ -202,7 +361,10 @@ func (m *MenuModel) footerLines(cw int) []string {
 	hints := []keyHint{
 		{"↑↓", "Navigate"},
 		{"Enter", "Open"},
-		{"N/P", "Page"},
+		{"F", "Filter"},
+		{"S", "Stage"},
+		{"B", "Star"},
+		{"Ctrl+N", "Next"},
 		{"X", "Reset"},
 		{"Q", "Quit"},
 	}
@@ -215,9 +377,18 @@ func (m *MenuModel) View() string {
 	}
 
 	cw, perPage, hasTagline, footer := m.menuLayout()
-	total := len(m.lessons)
-	page := m.selected / perPage
-	totalPages := (total + perPage - 1) / perPage
+	visible := m.visibleIndices()
+	total := len(visible)
+	pos := m.selectedPosition(visible)
+	if pos < 0 {
+		pos = 0
+	}
+	page := 0
+	totalPages := 1
+	if total > 0 {
+		page = pos / perPage
+		totalPages = (total + perPage - 1) / perPage
+	}
 	start := page * perPage
 	end := min(start+perPage, total)
 
@@ -231,15 +402,15 @@ func (m *MenuModel) View() string {
 
 	completed := m.completedCount()
 	pct := 0
-	if total > 0 {
-		pct = completed * 100 / total
+	if len(m.lessons) > 0 {
+		pct = completed * 100 / len(m.lessons)
 	}
-	progress := fmt.Sprintf("%d / %d complete (%d%%)", completed, total, pct)
+	progress := fmt.Sprintf("%d / %d complete (%d%%)", completed, len(m.lessons), pct)
 	if cw >= 56 {
 		barWidth := 18
 		filled := 0
-		if total > 0 {
-			filled = completed * barWidth / total
+		if len(m.lessons) > 0 {
+			filled = completed * barWidth / len(m.lessons)
 		}
 		bar := stAccent.Render(strings.Repeat("█", filled)) +
 			stFaint.Render(strings.Repeat("░", barWidth-filled))
@@ -251,10 +422,16 @@ func (m *MenuModel) View() string {
 
 	innerWidth := cw - 4
 	rows := make([]string, 0, perPage)
-	for i := start; i < end; i++ {
+	for p := start; p < end; p++ {
+		i := visible[p]
 		lesson := m.lessons[i]
 		isDone := m.store != nil && m.store.IsComplete(lesson.Dir)
+		isMarked := m.store != nil && m.store.IsBookmarked(lesson.Dir)
 		num := fmt.Sprintf("%02d", i+1)
+		star := ""
+		if isMarked {
+			star = " ★"
+		}
 
 		if i == m.selected {
 			marker := stSelectedAccent.Render("›")
@@ -262,7 +439,7 @@ func (m *MenuModel) View() string {
 			if isDone {
 				check = stSelectedAccent.Render("✓")
 			}
-			rest := stSelected.Render(" " + num + "  " + lesson.Title)
+			rest := stSelected.Render(" " + num + "  " + lesson.Title + star)
 			row := marker + " " + check + rest
 			row = truncateANSI(row, innerWidth)
 			if w := ansi.StringWidth(row); w < innerWidth {
@@ -275,9 +452,12 @@ func (m *MenuModel) View() string {
 			if isDone {
 				check = stSuccess.Render("✓")
 			}
-			row := marker + " " + check + " " + stFaint.Render(num) + "  " + stText.Render(lesson.Title)
+			row := marker + " " + check + " " + stFaint.Render(num) + "  " + stText.Render(lesson.Title+star)
 			rows = append(rows, padTo(row, innerWidth))
 		}
+	}
+	if total == 0 {
+		rows = append(rows, padTo(stMuted.Render("No lessons match these filters."), innerWidth))
 	}
 	for len(rows) < perPage {
 		rows = append(rows, padTo("", innerWidth))
@@ -286,12 +466,12 @@ func (m *MenuModel) View() string {
 	lines = append(lines, renderBox("LESSONS", rows, cw, perPage+2)...)
 	lines = append(lines, bgSpaces(cw))
 
-	pageInfo := fmt.Sprintf("PAGE %d / %d  ·  %d LESSONS", page+1, totalPages, total)
-	stage := m.lessons[m.selected].Stage
-	candidate := pageInfo + "  ·  " + strings.ToUpper(stage)
+	pageInfo := fmt.Sprintf("PAGE %d / %d  ·  %d OF %d", page+1, totalPages, total, len(m.lessons))
+	filterInfo := m.filter.label() + "  ·  " + m.stageLabel()
+	candidate := pageInfo + "  ·  " + filterInfo
 	var pageLine string
 	if ansi.StringWidth(candidate) <= cw {
-		pageLine = stMuted.Render(pageInfo) + stMuted.Render("  ·  ") + stFaint.Render(strings.ToUpper(stage))
+		pageLine = stMuted.Render(pageInfo) + stFaint.Render("  ·  ") + stAccent.Render(filterInfo)
 	} else {
 		pageLine = stMuted.Render(pageInfo)
 	}
